@@ -1,0 +1,35 @@
+name: daily_task_manager
+description: Daily Task Manager - offline-first task planner for Android and Windows.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_riverpod: ^2.6.1
+  isar: ^3.1.0+1
+  isar_flutter_libs: ^3.1.0+1
+  path_provider: ^2.1.5
+  intl: ^0.20.2
+  flutter_local_notifications: ^17.2.4
+  table_calendar: ^3.1.2
+  shared_preferences: ^2.5.3
+  collection: ^1.19.1
+  timezone: ^0.9.4
+  url_launcher: ^6.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.4.13
+  isar_generator: ^3.1.0+1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo.png
