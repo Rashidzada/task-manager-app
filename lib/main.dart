@@ -13,7 +13,7 @@ Future<void> main() async {
   final isar = await const IsarDatabaseService().open();
   final notificationService = NotificationService();
   await notificationService.initialize();
-  await notificationService.requestPermissionsIfNeeded();
+  await notificationService.requestPermissionsIfNeeded(includeExactAlarm: true);
 
   runApp(
     ProviderScope(

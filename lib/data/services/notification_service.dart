@@ -21,6 +21,9 @@ class NotificationService {
   bool _supportsScheduling = false;
   bool _recoveredLegacyAndroidScheduleCache = false;
 
+  static const int _preReminderSlot = 1;
+  static const int _exactTaskTimeSlot = 2;
+
   Future<void> initialize() async {
     if (_initialized) return;
     tz.initializeTimeZones();
@@ -75,12 +78,8 @@ class NotificationService {
   Future<void> scheduleTaskReminder(Task task) async {
     if (!_initialized || !_supportsScheduling || task.id == 0) return;
     final reminderAt = task.reminderAt;
-    if (reminderAt == null) return;
-
-    if (reminderAt.isBefore(DateTime.now())) {
-      await cancelTaskReminder(task.id);
-      return;
-    }
+    final dueMoment = task.dueTime;
+    if (reminderAt == null && dueMoment == null) return;
 
     const androidDetails = AndroidNotificationDetails(
       AppConstants.notificationChannelId,
@@ -98,45 +97,84 @@ class NotificationService {
     );
 
     final details = const NotificationDetails(android: androidDetails);
-    final scheduledUtc = tz.TZDateTime.from(reminderAt.toUtc(), tz.UTC);
     final scheduleMode = await _resolveAndroidScheduleMode();
+    final now = DateTime.now();
 
-    await _runWithAndroidScheduleCacheRecovery(() {
-      return _scheduleTaskReminderInternal(
-        task: task,
-        scheduledDate: scheduledUtc,
-        details: details,
-        scheduleMode: scheduleMode,
-      );
-    });
+    // Always clear old reminders for this task before re-scheduling.
+    await cancelTaskReminder(task.id);
+
+    // Reminder alert (custom time / before task time)
+    if (reminderAt != null && !reminderAt.isBefore(now)) {
+      final reminderDate = tz.TZDateTime.from(reminderAt.toUtc(), tz.UTC);
+      final exactDueTime = dueMoment;
+      final isExactTaskTime = exactDueTime != null && _sameMinute(reminderAt, exactDueTime);
+      final reminderBody = isExactTaskTime
+          ? 'Task time reached'
+          : _beforeReminderBody(task, reminderAt, exactDueTime);
+
+      await _runWithAndroidScheduleCacheRecovery(() {
+        return _scheduleSingleTaskReminderInternal(
+          notificationId: _notificationIdFor(task.id, _preReminderSlot),
+          title: task.title,
+          body: reminderBody,
+          scheduledDate: reminderDate,
+          details: details,
+          scheduleMode: scheduleMode,
+          repeatType: task.repeatType,
+        );
+      });
+    }
+
+    // Exact task time alert (second notification) when task has a due time and the reminder
+    // time is different from the task time.
+    if (dueMoment != null &&
+        !dueMoment.isBefore(now) &&
+        (reminderAt == null || !_sameMinute(reminderAt, dueMoment))) {
+      final exactDate = tz.TZDateTime.from(dueMoment.toUtc(), tz.UTC);
+      await _runWithAndroidScheduleCacheRecovery(() {
+        return _scheduleSingleTaskReminderInternal(
+          notificationId: _notificationIdFor(task.id, _exactTaskTimeSlot),
+          title: task.title,
+          body: 'Task time reached',
+          scheduledDate: exactDate,
+          details: details,
+          scheduleMode: scheduleMode,
+          repeatType: task.repeatType,
+        );
+      });
+    }
   }
 
   Future<void> cancelTaskReminder(int taskId) async {
     if (!_initialized || !_supportsScheduling || taskId == 0) return;
-    await _runWithAndroidScheduleCacheRecovery(() => _plugin.cancel(taskId));
+    await _runWithAndroidScheduleCacheRecovery(() async {
+      await _plugin.cancel(taskId); // Backward compatibility with older builds.
+      await _plugin.cancel(_notificationIdFor(taskId, _preReminderSlot));
+      await _plugin.cancel(_notificationIdFor(taskId, _exactTaskTimeSlot));
+    });
   }
 
-  Future<void> _scheduleTaskReminderInternal({
-    required Task task,
+  Future<void> _scheduleSingleTaskReminderInternal({
+    required int notificationId,
+    required String title,
+    required String body,
     required tz.TZDateTime scheduledDate,
     required NotificationDetails details,
     required AndroidScheduleMode scheduleMode,
+    required TaskRepeatType repeatType,
   }) async {
-    final body = (task.description?.trim().isNotEmpty ?? false)
-        ? task.description
-        : 'Task reminder';
     try {
       await _plugin.zonedSchedule(
-        task.id,
-        task.title,
+        notificationId,
+        title,
         body,
         scheduledDate,
         details,
         androidScheduleMode: scheduleMode,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
-        matchDateTimeComponents: _matchDateTimeComponents(task.repeatType),
-        payload: task.id.toString(),
+        matchDateTimeComponents: _matchDateTimeComponents(repeatType),
+        payload: notificationId.toString(),
       );
     } on PlatformException catch (error) {
       final shouldFallback = scheduleMode == AndroidScheduleMode.exactAllowWhileIdle &&
@@ -144,16 +182,16 @@ class NotificationService {
       if (!shouldFallback) rethrow;
 
       await _plugin.zonedSchedule(
-        task.id,
-        task.title,
+        notificationId,
+        title,
         body,
         scheduledDate,
         details,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
-        matchDateTimeComponents: _matchDateTimeComponents(task.repeatType),
-        payload: task.id.toString(),
+        matchDateTimeComponents: _matchDateTimeComponents(repeatType),
+        payload: notificationId.toString(),
       );
     }
   }
@@ -218,6 +256,34 @@ class NotificationService {
     return message.contains('exact_alarms_not_permitted') ||
         message.contains('exact alarms') ||
         message.contains('schedule exact');
+  }
+
+  int _notificationIdFor(int taskId, int slot) => taskId * 10 + slot;
+
+  bool _sameMinute(DateTime a, DateTime b) {
+    return a.year == b.year &&
+        a.month == b.month &&
+        a.day == b.day &&
+        a.hour == b.hour &&
+        a.minute == b.minute;
+  }
+
+  String _beforeReminderBody(Task task, DateTime reminderAt, DateTime? dueMoment) {
+    if (dueMoment == null) {
+      return (task.description?.trim().isNotEmpty ?? false)
+          ? task.description!
+          : 'Task reminder';
+    }
+
+    final diff = dueMoment.difference(reminderAt);
+    final minutes = diff.inMinutes;
+    if (minutes > 0) {
+      return minutes == 1 ? 'Starts in 1 minute' : 'Starts in $minutes minutes';
+    }
+
+    return (task.description?.trim().isNotEmpty ?? false)
+        ? task.description!
+        : 'Task reminder';
   }
 
   DateTimeComponents? _matchDateTimeComponents(TaskRepeatType repeatType) {

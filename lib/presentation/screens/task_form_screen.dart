@@ -19,6 +19,7 @@ class TaskFormScreen extends ConsumerStatefulWidget {
 
 class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
   final _formKey = GlobalKey<FormState>();
+  static const List<int> _reminderLeadMinuteOptions = [5, 10, 15, 30, 60, 120];
   late final TextEditingController _titleController;
   late final TextEditingController _descriptionController;
   late final TextEditingController _categoryController;
@@ -29,9 +30,20 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
   late TaskRepeatType _repeatType;
   late bool _reminderEnabled;
   DateTime? _reminderAt;
+  late int _reminderLeadMinutes;
   bool _isSaving = false;
 
   bool get _isEditing => widget.task != null;
+
+  DateTime? get _dueDateTime => _dueTime == null
+      ? null
+      : DateTime(
+          _dueDate.year,
+          _dueDate.month,
+          _dueDate.day,
+          _dueTime!.hour,
+          _dueTime!.minute,
+        );
 
   @override
   void initState() {
@@ -51,6 +63,7 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
     _repeatType = task?.repeatType ?? TaskRepeatType.none;
     _reminderEnabled = task?.reminderAt != null;
     _reminderAt = task?.reminderAt;
+    _reminderLeadMinutes = _inferReminderLeadMinutes(task?.dueTime, task?.reminderAt);
   }
 
   @override
@@ -173,7 +186,7 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<TaskRepeatType>(
-              value: _repeatType,
+              initialValue: _repeatType,
               decoration: const InputDecoration(labelText: 'Repeat'),
               items: TaskRepeatType.values
                   .map(
@@ -218,6 +231,68 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
                   ),
                   if (_reminderEnabled) ...[
                     const Divider(height: 1),
+                    if (_dueDateTime != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Quick Reminder Options',
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<int>(
+                              initialValue: _reminderLeadMinutes,
+                              decoration: const InputDecoration(
+                                labelText: 'Before how much time?',
+                              ),
+                              items: _reminderLeadMinuteOptions
+                                  .map(
+                                    (minutes) => DropdownMenuItem<int>(
+                                      value: minutes,
+                                      child: Text(
+                                        minutes < 60
+                                            ? '$minutes minutes before'
+                                            : '${minutes ~/ 60} hour${minutes ~/ 60 == 1 ? '' : 's'} before',
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (value) {
+                                if (value == null) return;
+                                setState(() => _reminderLeadMinutes = value);
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  onPressed: _setReminderAtTaskTime,
+                                  icon: const Icon(Icons.alarm),
+                                  label: const Text('Exact task time'),
+                                ),
+                                FilledButton.tonalIcon(
+                                  onPressed: _setReminderBeforeAndExact,
+                                  icon: const Icon(Icons.notifications_active),
+                                  label: const Text('Before + exact time'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Phone will notify at the reminder time and at the exact task time.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.all(12),
                       child: Row(
@@ -255,6 +330,24 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
                         ],
                       ),
                     ),
+                    if (_reminderAt != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _reminderPreviewText(context),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ],
               ),
@@ -350,6 +443,79 @@ class _TaskFormScreenState extends ConsumerState<TaskFormScreen> {
         picked.minute,
       );
     });
+  }
+
+  int _inferReminderLeadMinutes(DateTime? dueMoment, DateTime? reminderAt) {
+    if (dueMoment == null || reminderAt == null) return 15;
+    final diff = dueMoment.difference(reminderAt).inMinutes;
+    if (diff <= 0) return 15;
+
+    for (final option in _reminderLeadMinuteOptions) {
+      if (option == diff) return option;
+    }
+    return _reminderLeadMinuteOptions.reduce(
+      (best, current) =>
+          (current - diff).abs() < (best - diff).abs() ? current : best,
+    );
+  }
+
+  void _setReminderAtTaskTime() {
+    final due = _dueDateTime;
+    if (due == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Set a due time first to use exact task-time reminder.')),
+      );
+      return;
+    }
+
+    setState(() {
+      _reminderEnabled = true;
+      _reminderAt = due;
+    });
+  }
+
+  void _setReminderBeforeAndExact() {
+    final due = _dueDateTime;
+    if (due == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Set a due time first to use before-time reminder.')),
+      );
+      return;
+    }
+
+    setState(() {
+      _reminderEnabled = true;
+      _reminderAt = due.subtract(Duration(minutes: _reminderLeadMinutes));
+    });
+  }
+
+  String _reminderPreviewText(BuildContext context) {
+    final reminderAt = _reminderAt;
+    if (reminderAt == null) {
+      return 'No reminder time selected.';
+    }
+
+    final due = _dueDateTime;
+    final reminderTimeText = _formatTimeOfDay(
+      context,
+      TimeOfDay(hour: reminderAt.hour, minute: reminderAt.minute),
+    );
+
+    if (due == null) {
+      return 'Reminder will notify at $reminderTimeText on ${formatFullDate(reminderAt)}.';
+    }
+
+    final dueTimeText = _formatTimeOfDay(
+      context,
+      TimeOfDay(hour: due.hour, minute: due.minute),
+    );
+    final diff = due.difference(reminderAt).inMinutes;
+
+    if (diff <= 0) {
+      return 'Exact reminder at task time: $dueTimeText.';
+    }
+
+    return 'Two notifications: $reminderTimeText ($diff min before) and $dueTimeText (exact task time).';
   }
 
   DateTime _defaultReminderDateTime() {
